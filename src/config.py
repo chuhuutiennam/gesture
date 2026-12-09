@@ -17,6 +17,9 @@ class GestureConfig:
     max_fps: float = 15.0
     max_concurrent_recognizers: int = 4
     result_timeout_secs: float = 2.0
+    # Per-frame errors (bad JPEG, bad MediaPipe result) get a status="error" result and the stream
+    # goes on; the stream aborts after more than this many in a row. 0 aborts on the first one.
+    max_consecutive_frame_errors: int = 10
     min_hand_detection_confidence: float = 0.5
     min_hand_presence_confidence: float = 0.5
     min_tracking_confidence: float = 0.5
@@ -84,6 +87,8 @@ def validate_gesture_config(gesture: GestureConfig, wave: WaveConfig, overlay: O
     for name in ("max_concurrent_recognizers", "static_hold_ms", "static_release_ms", "cooldown_ms", "max_result_age_ms",
                  "static_gap_ms", "static_min_samples", "track_max_gap_ms"):
         integer(f"gesture.{name}", getattr(gesture, name))
+    if type(gesture.max_consecutive_frame_errors) is not int or gesture.max_consecutive_frame_errors < 0:
+        raise ValueError("gesture.max_consecutive_frame_errors must be a nonnegative integer")
     for name in ("window_ms", "min_duration_ms", "min_direction_changes", "max_observation_gap_ms", "cooldown_ms"):
         integer(f"wave.{name}", getattr(wave, name))
     if wave.signal not in ("palm", "wrist") or wave.counter not in ("hysteresis", "steps"):

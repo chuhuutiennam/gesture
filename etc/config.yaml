@@ -7,6 +7,7 @@ gesture:
   max_fps: 15
   max_concurrent_recognizers: 4
   result_timeout_secs: 2.0
+  max_consecutive_frame_errors: 10   # bad frame -> status="error" result; abort after more in a row; 0 = abort on first
   min_hand_detection_confidence: 0.5
   min_hand_presence_confidence: 0.5
   min_tracking_confidence: 0.5

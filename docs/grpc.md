@@ -46,10 +46,21 @@ Model được đọc một lần và thử tạo recognizer trước khi mở c
    Mỗi hand có track ID, handedness, raw/stable label, score, normalized center
    và bbox `[x_min,y_min,x_max,y_max]`; không truyền landmarks. Không có tay vẫn
    trả snapshot `status=ok`, danh sách rỗng để MF xóa overlay cũ.
+   Frame không dùng được (JPEG hỏng, kích thước JPEG lệch frame/config, decode
+   ra kích thước khác — ví dụ JPEG có EXIF xoay; kết quả MediaPipe lỗi hoặc quá
+   `max_hands`) nhận một snapshot `status=error`: giữ nguyên source identity,
+   epoch, response ID mới, không có hands. Frame đó không vào tracker, ảnh hỏng
+   không tới MediaPipe; RPC chạy tiếp. Engine/RTPGW bỏ kết quả này (không gửi
+   callback). Quá `gesture.max_consecutive_frame_errors` (mặc định 10) frame lỗi
+   liên tiếp thì đóng RPC như mục 7; `0` = đóng ngay ở frame lỗi đầu tiên (hành vi
+   trước 2026-12-07). Frame `ok` đặt lại bộ đếm. Metric
+   `mediapipe_gesture_frames_total{status="error"}`; log `frame_error` lần đầu mỗi
+   RPC ở WARNING, các lần sau ở DEBUG; `stream_closed` có `error_frames`.
 7. EOS hoặc client half-close kết thúc sau các frame trước đó; cancellation đóng
    recognizer rồi trả slot. Callback timeout đóng RPC với DEADLINE_EXCEEDED,
-   không giả lập kết quả rỗng. Config/JPEG lỗi trả INVALID_ARGUMENT; thiếu slot
-   trả RESOURCE_EXHAUSTED; lỗi model/runtime trả INTERNAL.
+   không giả lập kết quả rỗng. Config/metadata lỗi trả INVALID_ARGUMENT; JPEG lỗi
+   cũng vậy khi vượt ngưỡng frame lỗi ở mục 6; thiếu slot trả RESOURCE_EXHAUSTED;
+   lỗi model/runtime trả INTERNAL.
 
 Contract chính là `internal/ai/proto/video.proto`. Checkout đọc trực tiếp nguồn;
 `src/proto/video.proto` là snapshot để phân phối, wheel/sdist mang cùng schema.

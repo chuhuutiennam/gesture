@@ -38,6 +38,14 @@ class Cancelled(Exception):
     pass
 
 
+class BadImage(ValueError):
+    """One frame's JPEG is unusable; INVALID_ARGUMENT once frame errors are no longer tolerated."""
+
+
+class BadResult(RuntimeError):
+    """MediaPipe gave an unusable result for one frame; INTERNAL once frame errors are no longer tolerated."""
+
+
 def jpeg_dimensions(data):
     """Read SOF before allocating decoded pixels; reject malformed JPEG headers."""
     if data[:2] != b"\xff\xd8":
@@ -132,6 +140,7 @@ class Worker:
         task = None
         acquired = False
         session, stream, frames, outcome = "unknown", "unknown", 0, "complete"
+        error_frames = 0
         opened = time.monotonic()
         try:
             first = next(requests, None)
@@ -167,11 +176,49 @@ class Worker:
                         result[0] = (None, exc)
                     completed.set()
 
+            def recognize(frame):
+                """Hand observations of one frame; BadImage/BadResult mean only this frame is lost."""
+                try:
+                    size = jpeg_dimensions(frame.image_data)
+                except ValueError as exc:
+                    raise BadImage(str(exc)) from exc
+                if size != (frame.width, frame.height) or (profile.inference_width and size != (profile.inference_width, profile.inference_height)):
+                    raise BadImage("JPEG dimensions do not match frame/config")
+                bgr = cv2.imdecode(np.frombuffer(frame.image_data, np.uint8), cv2.IMREAD_COLOR)
+                if bgr is None or bgr.shape[:2] != (frame.height, frame.width):
+                    raise BadImage("JPEG decode failed")
+                image = mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+                with lock:
+                    expected_ts[0], result[0] = frame.timestamp_ms, None
+                    completed.clear()
+                task.recognize_async(image, frame.timestamp_ms)
+                deadline = time.monotonic() + cfg.result_timeout_secs
+                while not completed.wait(min(0.05, max(0, deadline - time.monotonic()))):
+                    if not context.is_active():
+                        raise Cancelled()
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("MediaPipe gesture callback timed out")
+                with lock:
+                    observations, error = result[0]
+                    expected_ts[0] = -1
+                if error:
+                    raise BadResult("invalid MediaPipe result") from error
+                if len(observations) > cfg.num_hands:
+                    raise BadResult("recognizer exceeded max_hands")
+                return observations
+
+            def gesture_result(frame, seq, status):
+                return pb.GestureResult(media_epoch=profile.media_epoch, recognizer_epoch=epoch,
+                    response_id=f"{epoch}/{seq}", frame_id=frame.frame_id, rtp_timestamp=frame.rtp_timestamp,
+                    extended_rtp_timestamp=frame.extended_rtp_timestamp, timestamp_ms=frame.timestamp_ms,
+                    original_width=frame.original_width, original_height=frame.original_height, status=status)
+
             task = self.factory(cfg, self.model_bytes, callback)
             metrics.ACTIVE_RECOGNIZERS.inc()
             logger.info("stream_open session=%s stream=%s media_epoch=%s recognizer_epoch=%s delegate=%s max_hands=%d fps=%d",
                         session, stream, profile.media_epoch, epoch, cfg.delegate, cfg.num_hands, profile.inference_fps)
             last_id, last_ts, seq = 0, -1, 0
+            consecutive_errors = 0
             for request in requests:
                 if not context.is_active():
                     outcome = "cancelled"
@@ -188,41 +235,39 @@ class Worker:
                         not 0 < frame.original_height <= 16384 or not 0 < frame.width <= self.config.server.max_inference_dim or
                         not 0 < frame.height <= self.config.server.max_inference_dim):
                     raise ValueError("invalid JPEG frame metadata or non-monotonic frame/time")
-                size = jpeg_dimensions(frame.image_data)
-                if size != (frame.width, frame.height) or (profile.inference_width and size != (profile.inference_width, profile.inference_height)):
-                    raise ValueError("JPEG dimensions do not match frame/config")
-                started = time.monotonic()
-                bgr = cv2.imdecode(np.frombuffer(frame.image_data, np.uint8), cv2.IMREAD_COLOR)
-                if bgr is None or bgr.shape[:2] != (frame.height, frame.width):
-                    raise ValueError("JPEG decode failed")
-                image = mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
                 last_id, last_ts = frame.frame_id, frame.timestamp_ms
-                with lock:
-                    expected_ts[0], result[0] = frame.timestamp_ms, None
-                    completed.clear()
-                task.recognize_async(image, frame.timestamp_ms)
-                deadline = time.monotonic() + cfg.result_timeout_secs
-                while not completed.wait(min(0.05, max(0, deadline - time.monotonic()))):
-                    if not context.is_active():
-                        raise Cancelled()
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError("MediaPipe gesture callback timed out")
-                with lock:
-                    observations, error = result[0]
-                    expected_ts[0] = -1
-                if error:
-                    raise RuntimeError("invalid MediaPipe result") from error
-                if len(observations) > cfg.num_hands:
-                    raise RuntimeError("recognizer exceeded max_hands")
+                started = time.monotonic()
+                try:
+                    observations = recognize(frame)
+                except (BadImage, BadResult) as exc:
+                    consecutive_errors += 1
+                    if consecutive_errors > cfg.max_consecutive_frame_errors:
+                        if cfg.max_consecutive_frame_errors:
+                            logger.warning("frame_errors_exceeded session=%s stream=%s consecutive=%d limit=%d",
+                                           session, stream, consecutive_errors, cfg.max_consecutive_frame_errors)
+                        raise
+                    error_frames += 1
+                    metrics.GESTURE_FRAMES.labels(status="error").inc()
+                    # GestureResult carries no error text, so this log is the only record of the reason.
+                    cause = exc.__cause__
+                    detail = f"{exc}: {cause}" if cause is not None and str(cause) != str(exc) else str(exc)
+                    # The first one is worth a warning; a stream full of them would flood the log.
+                    (logger.warning if error_frames == 1 else logger.debug)(
+                        "frame_error session=%s stream=%s frame=%d time_ms=%d consecutive=%d error=%s",
+                        session, stream, frame.frame_id, frame.timestamp_ms, consecutive_errors, detail)
+                    seq += 1
+                    yield pb.VideoResponse(session_id=first.session_id, stream_id=first.stream_id,
+                        ai_service="gesture_recognition", seq=seq, gesture=gesture_result(frame, seq, "error"))
+                    if request.is_eos:
+                        return
+                    continue
+                consecutive_errors = 0
                 events = engine.process(observations, frame.timestamp_ms, frame.frame_id, frame.width / frame.height,
                                         frame.original_width, frame.original_height)
                 hand_frame = engine.last_frame
                 active = reactions.update(hand_frame, events)
                 seq += 1
-                snapshot = pb.GestureResult(media_epoch=profile.media_epoch, recognizer_epoch=epoch,
-                    response_id=f"{epoch}/{seq}", frame_id=frame.frame_id, rtp_timestamp=frame.rtp_timestamp,
-                    extended_rtp_timestamp=frame.extended_rtp_timestamp, timestamp_ms=frame.timestamp_ms,
-                    original_width=frame.original_width, original_height=frame.original_height, status="ok")
+                snapshot = gesture_result(frame, seq, "ok")
                 for hand in hand_frame.hands:
                     bounds = hand.bbox_normalized
                     if bounds[0] >= bounds[2] or bounds[1] >= bounds[3] or not all(math.isfinite(x) for x in (*bounds, *hand.center_normalized, hand.score)):
@@ -292,8 +337,8 @@ class Worker:
                     ACTIVE_STREAMS.dec()
                     self.slots.release()
                 metrics.STREAMS_TOTAL.inc()
-                logger.info("stream_closed session=%s stream=%s outcome=%s frames=%d elapsed_ms=%.1f",
-                            session, stream, outcome, frames, (time.monotonic() - opened) * 1000)
+                logger.info("stream_closed session=%s stream=%s outcome=%s frames=%d error_frames=%d elapsed_ms=%.1f",
+                            session, stream, outcome, frames, error_frames, (time.monotonic() - opened) * 1000)
 
 
 class VideoStreamHandler(grpc.GenericRpcHandler):

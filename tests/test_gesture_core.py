@@ -89,15 +89,18 @@ class CoreTests(unittest.TestCase):
     def test_config_paths_and_validation(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.yaml"
-            path.write_text('gesture:\n  model: "models/gesture.task"\noverlay:\n  assets_dir: "icons"\n')
+            path.write_text('gesture:\n  model: "models/gesture.task"\n  max_consecutive_frame_errors: 0\n'
+                            'overlay:\n  assets_dir: "icons"\n')
             cfg = load_config(path)
             self.assertEqual(cfg.gesture.model, Path(directory) / "models/gesture.task")
             self.assertEqual(cfg.overlay.assets_dir, Path(directory) / "icons")
             self.assertFalse(cfg.gesture.enabled)
+            self.assertEqual(cfg.gesture.max_consecutive_frame_errors, 0)  # 0 is valid: abort on the first frame error
         for field, value in (("max_fps", 0), ("max_fps", float("nan")), ("num_hands", 9),
                              ("max_concurrent_recognizers", 1.2), ("static_score_threshold", 2),
-                             ("emoji_mapping", {"Wave": "../bad"})):
-            with self.subTest(field=field), self.assertRaises(ValueError):
+                             ("emoji_mapping", {"Wave": "../bad"}), ("max_consecutive_frame_errors", -1),
+                             ("max_consecutive_frame_errors", 1.5), ("max_consecutive_frame_errors", True)):
+            with self.subTest(field=field, value=value), self.assertRaises(ValueError):
                 validate_gesture_config(dataclasses.replace(GestureConfig(), **{field: value}), WaveConfig(), OverlayConfig())
 
 

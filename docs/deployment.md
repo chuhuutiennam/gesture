@@ -152,8 +152,10 @@ EGL và lỗi import trước khi logging khởi tạo nằm trong `stdout.log`.
 | `hand_observation` (DEBUG) | Track ID, raw/stable label, score, center/bbox normalized/pixel; không ghi 21 landmarks. |
 | `gesture_event` | Frame/time, track, gesture tĩnh/Wave, emoji và score. |
 | `frame_processed` (DEBUG) | Frame identity, số tay/event và latency. Bật `logging.level: DEBUG` khi cần điều tra frame. |
-| `stream_invalid`, `stream_rejected`, `stream_timeout` | Sai contract/JPEG, hết capacity hoặc callback timeout, kèm session/stream và nguyên nhân. |
-| `stream_closed` | Outcome, số frame xử lý và thời gian sống của stream. |
+| `frame_error` | Frame không dùng được (JPEG/kích thước/decode, kết quả MediaPipe kèm nguyên nhân gốc, quá max hands) đã trả `status=error`, RPC chạy tiếp: frame/time, số lỗi liên tiếp. Lần đầu mỗi RPC ở WARNING, sau đó DEBUG. |
+| `frame_errors_exceeded` | Quá `gesture.max_consecutive_frame_errors` lỗi liên tiếp; tiếp theo là `stream_invalid` hoặc lỗi INTERNAL khi đóng RPC. |
+| `stream_invalid`, `stream_rejected`, `stream_timeout` | Sai contract/metadata (hoặc JPEG khi quá ngưỡng frame lỗi), hết capacity hoặc callback timeout, kèm session/stream và nguyên nhân. |
+| `stream_closed` | Outcome, số frame xử lý, `error_frames` (số frame đã trả `status=error`, không gồm frame làm đóng RPC) và thời gian sống của stream. |
 | `metrics_snapshot` | Active RPC/recognizer, tổng stream/frame/event, errors theo reason, latency trung bình ms. |
 | `startup_failed`, `server_shutdown`, `server_stopped` | Lỗi cấu hình/model/bind, signal/grace và thống kê cuối khi shutdown. |
 
