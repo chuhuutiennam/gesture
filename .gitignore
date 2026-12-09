@@ -24,3 +24,7 @@ run/
 
 # Model checkpoints
 # *.task
+
+# Local archives and generated knowledge graph
+gesture.zip
+graphify-out/
