@@ -31,13 +31,26 @@ Model được đọc một lần và thử tạo recognizer trước khi mở c
    nếu có phải khớp JPEG mỗi frame.
 2. Worker lấy slot recognizer rồi tạo một MediaPipe GestureRecognizer ở chế độ
    **LIVE_STREAM** cho RPC đó. Tracker, static/Wave state và recognizer epoch riêng;
-   model bytes dùng chung. Không trộn state giữa call/leg.
+   model bytes dùng chung. Không trộn state giữa call/leg. Frame của một RPC là
+   chuỗi liên tục nên cần mode có tracking giữa các frame (LIVE_STREAM/VIDEO);
+   IMAGE mất tracking và chuỗi thời gian cho hold/Wave.
 3. Mỗi frame có JPEG, frame ID tăng, timestamp media ms tăng, RTP/extended RTP
    timestamp và original dimensions. Kiểm tra JPEG SOF trước decode; giới hạn
    receive message mặc định 8 MiB, cạnh inference tối đa 1920 pixel.
 4. Worker decode JPEG thành RGB nội bộ, gọi `recognize_async`, chờ callback của
    đúng timestamp rồi xử lý frame kế tiếp. Một inference đang chờ trên mỗi RPC;
    callback chỉ sao chép observation và báo hoàn tất, không gửi mạng/render.
+   LIVE_STREAM ở đây được dùng **đồng bộ**: không tận dụng việc MediaPipe tự bỏ
+   frame khi bận; worker không bỏ frame nào và trả đúng một response mỗi frame.
+   Giữ LIVE_STREAM thay vì VIDEO (`recognize_for_video`) để trong lúc chờ vẫn kiểm
+   tra client hủy và áp `gesture.result_timeout_secs`. API MediaPipe không cam kết
+   callback cho mọi frame; callback không tới thì RPC đóng theo mục 7 (log
+   `stream_timeout`, metric `mediapipe_gesture_errors_total{reason="timeout"}`).
+   Lấy mẫu FPS và bỏ frame cũ do gateway làm (`inference_fps`, hàng đợi giữ frame
+   mới nhất). Worker không bỏ frame cũ: inference chậm hơn tốc độ gateway gửi thì
+   frame xếp hàng và độ trễ tăng. `gesture.max_fps`, `gesture.max_result_age_ms`
+   chỉ dùng cho demo, server không áp dụng. Đo E2E 2026-12-04 (CPU, 1 stream,
+   ~15 fps): trung bình ~25 ms/frame, p95 ~35 ms, không dồn hàng, không timeout.
 5. Tracker gán ID từng tay; engine lọc nhãn tĩnh bằng score/hold/min samples,
    phát Wave bằng landmark history. Reaction tĩnh được gia hạn khi giữ cử chỉ;
    Wave ưu tiên đến hết TTL. Tay biến mất xóa reaction khỏi snapshot.
